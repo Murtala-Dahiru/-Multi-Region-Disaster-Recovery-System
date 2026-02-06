@@ -1,0 +1,115 @@
+name: Deploy Multi-Region DR
+
+on:
+  push:
+    branches: [main]
+
+env:
+  PROJECT_NAME: dr-app
+  PRIMARY_REGION: us-east-1
+  DR_REGION: us-west-2
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v3
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v2
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.PRIMARY_REGION }}
+
+      # Build Docker image once
+      - name: Build Docker image
+        run: |
+          cd app
+          docker build -t ${{ env.PROJECT_NAME }}:${{ github.sha }} .
+
+      # Push to PRIMARY region ECR
+      - name: Login to ECR (Primary)
+        id: ecr-primary
+        uses: aws-actions/amazon-ecr-login@v1
+        with:
+          region: ${{ env.PRIMARY_REGION }}
+
+      - name: Push to ECR (Primary)
+        run: |
+          docker tag ${{ env.PROJECT_NAME }}:${{ github.sha }} \
+            ${{ steps.ecr-primary.outputs.registry }}/${{ env.PROJECT_NAME }}-${{ env.PRIMARY_REGION }}:${{ github.sha }}
+          docker tag ${{ env.PROJECT_NAME }}:${{ github.sha }} \
+            ${{ steps.ecr-primary.outputs.registry }}/${{ env.PROJECT_NAME }}-${{ env.PRIMARY_REGION }}:latest
+          
+          docker push ${{ steps.ecr-primary.outputs.registry }}/${{ env.PROJECT_NAME }}-${{ env.PRIMARY_REGION }}:${{ github.sha }}
+          docker push ${{ steps.ecr-primary.outputs.registry }}/${{ env.PROJECT_NAME }}-${{ env.PRIMARY_REGION }}:latest
+
+      # Push to DR region ECR
+      - name: Configure AWS credentials (DR region)
+        uses: aws-actions/configure-aws-credentials@v2
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.DR_REGION }}
+
+      - name: Login to ECR (DR)
+        id: ecr-dr
+        uses: aws-actions/amazon-ecr-login@v1
+        with:
+          region: ${{ env.DR_REGION }}
+
+      - name: Push to ECR (DR)
+        run: |
+          docker tag ${{ env.PROJECT_NAME }}:${{ github.sha }} \
+            ${{ steps.ecr-dr.outputs.registry }}/${{ env.PROJECT_NAME }}-${{ env.DR_REGION }}:${{ github.sha }}
+          docker tag ${{ env.PROJECT_NAME }}:${{ github.sha }} \
+            ${{ steps.ecr-dr.outputs.registry }}/${{ env.PROJECT_NAME }}-${{ env.DR_REGION }}:latest
+          
+          docker push ${{ steps.ecr-dr.outputs.registry }}/${{ env.PROJECT_NAME }}-${{ env.DR_REGION }}:${{ github.sha }}
+          docker push ${{ steps.ecr-dr.outputs.registry }}/${{ env.PROJECT_NAME }}-${{ env.DR_REGION }}:latest
+
+      # Deploy to PRIMARY region
+      - name: Deploy to ECS (Primary)
+        run: |
+          aws ecs update-service \
+            --cluster ${{ env.PROJECT_NAME }}-cluster-${{ env.PRIMARY_REGION }} \
+            --service ${{ env.PROJECT_NAME }}-service-${{ env.PRIMARY_REGION }} \
+            --force-new-deployment \
+            --region ${{ env.PRIMARY_REGION }}
+
+      - name: Wait for Primary deployment
+        run: |
+          aws ecs wait services-stable \
+            --cluster ${{ env.PROJECT_NAME }}-cluster-${{ env.PRIMARY_REGION }} \
+            --services ${{ env.PROJECT_NAME }}-service-${{ env.PRIMARY_REGION }} \
+            --region ${{ env.PRIMARY_REGION }}
+
+      # Deploy to DR region
+      - name: Deploy to ECS (DR)
+        run: |
+          aws ecs update-service \
+            --cluster ${{ env.PROJECT_NAME }}-cluster-${{ env.DR_REGION }} \
+            --service ${{ env.PROJECT_NAME }}-service-${{ env.DR_REGION }} \
+            --force-new-deployment \
+            --region ${{ env.DR_REGION }}
+
+      - name: Verify deployments
+        run: |
+          echo "Primary region deployment:"
+          aws ecs describe-services \
+            --cluster ${{ env.PROJECT_NAME }}-cluster-${{ env.PRIMARY_REGION }} \
+            --services ${{ env.PROJECT_NAME }}-service-${{ env.PRIMARY_REGION }} \
+            --region ${{ env.PRIMARY_REGION }} \
+            --query 'services[0].deployments' \
+            --output table
+          
+          echo "DR region deployment:"
+          aws ecs describe-services \
+            --cluster ${{ env.PROJECT_NAME }}-cluster-${{ env.DR_REGION }} \
+            --services ${{ env.PROJECT_NAME }}-service-${{ env.DR_REGION }} \
+            --region ${{ env.DR_REGION }} \
+            --query 'services[0].deployments' \
+            --output table

@@ -1,0 +1,11 @@
+project_name          = "dr-app"
+environment           = "prod"
+primary_region        = "us-east-1"
+dr_region             = "us-west-2"
+primary_vpc_cidr      = "10.0.0.0/16"
+dr_vpc_cidr           = "10.1.0.0/16"
+primary_desired_count = 2
+db_instance_class     = "db.t3.micro"
+domain_name           = "example.com"
+subdomain             = "app"
+alert_email           = "murtaladahiru25@gmail.com"
